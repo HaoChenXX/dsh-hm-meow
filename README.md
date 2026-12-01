@@ -269,7 +269,11 @@ node scripts/repair-credentials.mjs --dry-run   # 先看报告
 node scripts/repair-credentials.mjs             # 修复，写入前自动备份
 ```
 
-脚本只删 `records` 里的非法键，`refs` 和其他记录原样保留。
+脚本只删 `records` 里的非法键，`refs` 和其他记录原样保留。修完还需要把 MeoW Key 重新填一次——旧记录被删掉了。
+
+**设置面板显示「已配置」，但推送仍报没有 Key（1.3.4）**
+
+1.3.4 读凭据时调了不存在的 `resolveRecord`，被 `typeof` 守卫挡掉后恒返回 null，存在库里的 Key 读不出来，只有设了 `MEOW_AGENT_API_KEY` 环境变量时才工作。1.3.5 改用 provider 实际提供的 `readRecord`，并抽到 `credential.js`，有 18 项测试锁住两种方法的表现。
 
 **状态胶囊显示“MeoW 未连接”**
 
@@ -304,6 +308,7 @@ dsh-hm-meow/
 ├── package.json          # 清单：dsh.bundle.patch、dsh.client、exports
 ├── cordis.patch.yml      # 默认配置（安装时插入插件行）
 ├── index.js              # 宿主侧：事件监听、限流队列、MeoW 发送、配置与测试路由
+├── credential.js         # 凭据读写：键格式与 readRecord 取值
 ├── reply.js              # 回复通道：可回复通知、拉取、回注原会话
 ├── client.js             # 客户端：状态胶囊 + 设置浮层
 ├── icon.svg              # 插件图标
