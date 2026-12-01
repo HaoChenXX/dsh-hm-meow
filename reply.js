@@ -37,6 +37,14 @@ export const REPLY_KIND = {
   APPROVAL: 'approval',
 }
 
+/**
+ * 哪些触发点是互斥单选语义。
+ *
+ * 审批（允许/拒绝）与继续确认（继续/结束）的分支天然互斥，手机端却允许
+ * 一次勾选多个。问题类回复可能是多选，因此保持原样。
+ */
+const SINGLE_SELECT_KINDS = new Set([REPLY_KIND.APPROVAL, REPLY_KIND.TURN_END])
+
 /** 从环境变量兜底读取配置（官方 skill 的约定）。 */
 function envFallback() {
   return {
@@ -148,8 +156,17 @@ function normalizeResult(kind, res) {
   return { result: 'error', status, businessStatus: bizStatus }
 }
 
-/** 解析选项式回复（MeoW 把结构化答案放在 text 里的 JSON）。 */
-export function parseChoice(text) {
+/**
+ * 解析选项式回复（MeoW 把结构化答案放在 text 里的 JSON）。
+ *
+ * @param {string} text 回复原文
+ * @param {{ singleSelect?: boolean }} [opts]
+ *   singleSelect 为真时，选中多个选项一律判为无效。审批（允许/拒绝）与
+ *   继续确认（继续/结束）都是互斥语义，手机端却允许多选；若放行，
+ *   `includes('allow')` 会在用户同时勾选「允许」和「拒绝」时误判为批准。
+ *   这种情况下宁可丢弃回复并让审批超时，也不替用户猜测意图。
+ */
+export function parseChoice(text, opts = {}) {
   if (typeof text !== 'string' || !text.startsWith('{')) return null
   let answer
   try {
@@ -165,6 +182,7 @@ export function parseChoice(text) {
   if (!Array.isArray(selected) || selected.length > 8) return null
   if (!selected.every((id) => typeof id === 'string' && OPTION_ID_RE.test(id))) return null
   if (new Set(selected).size !== selected.length) return null
+  if (opts.singleSelect === true && selected.length > 1) return null
   if (typeof note !== 'string') return null
   if (!selected.length && !note.trim()) return null
   return {
@@ -326,6 +344,15 @@ export function createReplyChannel(options) {
 
   /** 把回复交给调用方处理（注入原会话或作答）。 */
   async function deliver(task, message) {
+    // 互斥语义的触发点被多选时，不能替用户猜意图：丢弃并让上层按超时处理。
+    if (
+      SINGLE_SELECT_KINDS.has(task.kind) &&
+      Array.isArray(message.selectedOptionIds) &&
+      message.selectedOptionIds.length > 1
+    ) {
+      log({ kind: 'reply-dropped', taskId: task.kind, reason: 'multiple-options-selected' })
+      return
+    }
     const agent = await resolveAgent(task.sessionId)
     if (!agent) {
       log({ kind: 'reply-dropped', taskId: task.kind, reason: 'session-closed' })

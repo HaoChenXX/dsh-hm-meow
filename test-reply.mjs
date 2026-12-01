@@ -1,5 +1,5 @@
 // Smoke test for the MeoW reply channel: parsing, throttling, delivery, approval safety.
-import { parseChoice, newTaskId, isValidApiKey, MIN_PULL_INTERVAL_MS } from './reply.js'
+import { parseChoice, newTaskId, isValidApiKey, MIN_PULL_INTERVAL_MS, REPLY_KIND } from './reply.js'
 
 const results = []
 const check = (name, cond, extra) => results.push({ name, ok: Boolean(cond), extra })
@@ -51,6 +51,27 @@ const textOnly = parseChoice(
   JSON.stringify({ kind: 'agent_choice', questionId: 'q-1', selectedOptionIds: [], text: '只说一句' }),
 )
 check('text-only choice accepted', textOnly && textOnly.text === '只说一句', textOnly)
+
+/* ---------- 互斥单选：多选一律丢弃 ---------- */
+
+const twoPicked = JSON.stringify({ kind: 'agent_choice', questionId: 'q-1', selectedOptionIds: ['allow', 'deny'], text: '' })
+check('single-select rejects two options', parseChoice(twoPicked, { singleSelect: true }) === null)
+check('single-select accepts one option', (() => {
+  const one = JSON.stringify({ kind: 'agent_choice', questionId: 'q-1', selectedOptionIds: ['allow'], text: '' })
+  const parsed = parseChoice(one, { singleSelect: true })
+  return parsed && parsed.selectedOptionIds.join(',') === 'allow'
+})())
+check('multi-select stays allowed for questions', (() => {
+  const parsed = parseChoice(twoPicked)
+  return parsed && parsed.selectedOptionIds.length === 2
+})())
+check('single-select still allows text-only reply', (() => {
+  const parsed = parseChoice(
+    JSON.stringify({ kind: 'agent_choice', questionId: 'q-1', selectedOptionIds: [], text: '我改主意了' }),
+    { singleSelect: true },
+  )
+  return parsed && parsed.text === '我改主意了'
+})())
 
 /* ---------- 通道行为 ---------- */
 
@@ -131,6 +152,41 @@ check('reply delivered to live session', delivered.length > 0, delivered)
 await fast.notify({ taskId: 'task-with-reply', title: 't', message: 'm', sessionId: 'closed-one' })
 await new Promise((r) => setTimeout(r, 200))
 check('closed session logs a drop', logs.some((l) => l.kind === 'reply-dropped'), logs)
+
+/* ---------- 审批任务被多选时必须丢弃 ---------- */
+
+// 服务端回一条同时勾选「允许」和「拒绝」的回复，模拟手机多选。
+const deliverCalls = []
+const multi = createReplyChannel({
+  log: (entry) => logs.push(entry),
+  readCredential: async () => ({ key: 'mw_' + 'a'.repeat(22), nickname: 'tester' }),
+  resolveAgent: async () => ({ inject: () => {} }),
+  onReply: async ({ message }) => deliverCalls.push(message),
+  now: () => clock,
+})
+multi.configure({ enabled: true, pollMs: 10 })
+
+globalThis.fetch = async (url, init) => {
+  const body = JSON.parse(init.body)
+  const respond = (status, payload, headers = {}) => ({
+    status,
+    headers: { get: (k) => headers[k.toLowerCase()] || null },
+    text: async () => (payload === undefined ? '' : JSON.stringify(payload)),
+  })
+  if (url.includes('/agent/replies/pull')) {
+    const text = JSON.stringify({ kind: 'agent_choice', questionId: 'q-9', selectedOptionIds: ['allow', 'deny'], text: '' })
+    return respond(200, { messageId: 'm2', text, expiresAt: 1 })
+  }
+  if (url.includes('/agent/tasks/close')) return respond(204)
+  return respond(200, { status: 200, data: true }, { 'x-meow-reply-enabled': 'true', 'x-meow-reply-question-id': 'q-9' })
+}
+
+clock += 100000
+await multi.notify({ taskId: 'task-approval', title: 't', message: 'm', sessionId: 'live', kind: REPLY_KIND.APPROVAL })
+await new Promise((r) => setTimeout(r, 250))
+check('approval with two options is not delivered', deliverCalls.length === 0, deliverCalls)
+check('multi-option drop is logged', logs.some((l) => l.kind === 'reply-dropped' && l.reason === 'multiple-options-selected'), logs.slice(-3))
+multi.dispose()
 
 // 节拍器受 pollMs 约束：clock 未推进时不应重复拉取
 const pullsBefore = calls.filter((c) => c.url.includes('/agent/replies/pull')).length

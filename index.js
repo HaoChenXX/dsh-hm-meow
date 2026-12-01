@@ -1669,7 +1669,9 @@ export function apply(ctx, config) {
         const pulled = await channel.pull(taskId)
         if (pulled.result === 'message') {
           const picked = Array.isArray(pulled.selectedOptionIds) ? pulled.selectedOptionIds : []
-          approved = picked.includes('allow')
+          // 严格单选：允许多选时「允许」和「拒绝」同时被勾选会误判为批准，
+          // 因此只有恰好选中 allow 一个才算批准，其余一律按拒绝处理。
+          approved = picked.length === 1 && picked[0] === 'allow'
           await channel.close(taskId)
           break
         }
