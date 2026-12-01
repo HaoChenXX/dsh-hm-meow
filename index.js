@@ -20,8 +20,16 @@ import { homedir } from 'node:os'
 import { basename, dirname, join } from 'node:path'
 import { createReplyChannel, isValidApiKey, newTaskId, REPLY_KIND } from './reply.js'
 
-/** 凭据记录键：MeoW Agent API Key 存在 credentials 里，不进配置。 */
-const CREDENTIAL_KEY = 'meow-agent'
+/**
+ * 凭据记录键：MeoW Agent API Key 存在 credentials 里，不进配置。
+ *
+ * 必须是 `<scope>/<id>` 两段，每段匹配 /^[a-z][a-z0-9-]*$/。DSH 的
+ * credentials-local 在启动加载时对每个记录键调用 parseCredentialKey，
+ * 键里没有斜杠会抛 TypeError，导致整个 credentials 服务激活失败、
+ * 依赖它的必需插件全部阻塞、应用起不来。写入路径不校验，所以写错的
+ * 键要到下次启动才炸。scope 用本插件名，id 用 default。
+ */
+const CREDENTIAL_KEY = 'dsh-hm-meow/default'
 
 /** 当前启用的回复通道，供状态路由与设置界面读取。 */
 let replyChannelRef = null

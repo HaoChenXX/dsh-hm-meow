@@ -1,6 +1,6 @@
 {
   "name": "dsh-hm-meow",
-  "version": "1.3.3",
+  "version": "1.3.4",
   "description": "DeepSeek Harness 手机推送插件：通过 MeoW（鸿蒙）推送任务完成与关键进度，带对话内状态胶囊和可视化设置面板。",
   "type": "module",
   "license": "MIT",
@@ -31,6 +31,7 @@
     "./icon": "./icon.svg"
   },
   "files": [
+    "scripts/repair-credentials.mjs",
     "index.js",
     "reply.js",
     "client.js",
@@ -40,10 +41,11 @@
     "README.md",
     "test-mute.mjs",
     "test-settings.mjs",
-    "test-reply.mjs"
+    "test-reply.mjs",
+    "test-credentials.mjs"
   ],
   "scripts": {
-    "test": "node test-mute.mjs && node test-settings.mjs && node test-reply.mjs"
+    "test": "node test-mute.mjs && node test-settings.mjs && node test-reply.mjs && node test-credentials.mjs"
   },
   "dsh": {
     "bundle": {

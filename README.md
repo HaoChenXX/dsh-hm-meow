@@ -258,6 +258,19 @@ plugin_manager install_bundle
 
 ## 常见问题
 
+**升级后 DeepSeek Harness 起不来（1.3.3 及更早版本）**
+
+1.3.3 及更早版本把 MeoW API Key 存成了裸键 `meow-agent`。DSH 的凭据服务要求记录键是 `<scope>/<id>`，启动加载时对每个键做格式校验，遇到裸键会抛 `TypeError`，导致 credentials 服务激活失败，`connection` 等必需插件全部阻塞，整个桌面端起不来。写入路径不校验，所以这个问题要到**下次启动**才炸。
+
+1.3.4 起改用 `dsh-hm-meow/default`，不会再产生非法键。已经写坏的凭据文件用自带脚本修：
+
+```bash
+node scripts/repair-credentials.mjs --dry-run   # 先看报告
+node scripts/repair-credentials.mjs             # 修复，写入前自动备份
+```
+
+脚本只删 `records` 里的非法键，`refs` 和其他记录原样保留。
+
 **状态胶囊显示“MeoW 未连接”**
 
 Host 侧的 `/meow-notify/status` 路由没挂上。确认插件已启用，然后重启 Harness。插件在 `webServer` 服务晚于它绑定时会自动重试 40 次（每次 1.5 秒）。
@@ -297,9 +310,12 @@ dsh-hm-meow/
 ├── locale/
 │   ├── zh.json           # 标题与描述（中）
 │   └── en.json           # 标题与描述（英）
+├── scripts/
+│   └── repair-credentials.mjs  # 修复被写坏的 .credentials.yaml
 ├── test-mute.mjs         # 按会话静音的冒烟测试
 ├── test-settings.mjs     # 设置面板与模板渲染的冒烟测试
-└── test-reply.mjs        # 回复通道：解析、节流、投递
+├── test-reply.mjs        # 回复通道：解析、节流、投递
+└── test-credentials.mjs  # 凭据键格式回归测试
 ```
 
 ---
