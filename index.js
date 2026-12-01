@@ -26,6 +26,9 @@ const CREDENTIAL_KEY = 'meow-agent'
 /** 当前启用的回复通道，供状态路由与设置界面读取。 */
 let replyChannelRef = null
 
+/** 通道的销毁 effect 是否已注册；补建时不重复挂。 */
+let replyChannelRegistered = false
+
 const DEFAULTS = {
   enabled: true,
   // 必须由用户填写自己的 MeoW 昵称；留空时插件不发送任何推送。
@@ -917,10 +920,12 @@ export function apply(ctx, config) {
       nickname: cfg.nickname,
       // 没有昵称就没有可用的推送目标，界面据此提示去配置。
       needsNickname: !cfg.nickname,
-      // 回复通道状态：是否开启、有多少任务在等回复、能否远程批准。
+      // 回复通道状态：是否开启、通道是否真的建起来、有多少任务在等回复。
+      // 注意 ready 与 enabled 分开报：配置开着但通道没建时，界面应能看出异常。
       reply: cfg.enableReply
         ? {
             enabled: true,
+            ready: Boolean(replyChannelRef),
             allowRemoteApproval: cfg.allowRemoteApproval,
             tasks: replyChannelRef ? replyChannelRef.snapshot() : [],
           }
@@ -1484,28 +1489,58 @@ export function apply(ctx, config) {
 
     replyChannelRef = channel
 
-    ctx.effect(
-      () => () => {
-        try {
-          channel.dispose()
-        } catch {
-          /* ignore */
-        }
-        if (replyChannelRef === channel) replyChannelRef = null
-      },
-      'meow-notify reply channel',
-    )
+    // 补建出来的通道不再挂 ctx.effect：它是在 apply 之后才创建的，effect
+    // 的作用域已经结束，挂上去不会被执行。统一由 apply 里的 lifecycle
+    // cleanup 销毁 replyChannelRef，这里只要不重复注册即可。
+    if (!replyChannelRegistered) {
+      replyChannelRegistered = true
+      ctx.effect(
+        () => () => {
+          try {
+            channel.dispose()
+          } catch {
+            /* ignore */
+          }
+          if (replyChannelRef === channel) replyChannelRef = null
+        },
+        'meow-notify reply channel',
+      )
+    }
 
     // 权限审批：waterfall 监听，只在明确开启且收到「允许」时才认领决定。
+    // 用 ctx.effect 注册，通道被 dispose 后监听随插件一起撤掉，避免补建时重复注册。
     if (cfg.allowRemoteApproval) {
-      ctx.on('approval/request', (req, next) => handleApprovalRequest(channel, req, next))
+      ctx.effect(
+        () => ctx.on('approval/request', (req, next) => handleApprovalRequest(channel, req, next)),
+        'meow-notify approval relay',
+      )
     }
+  }
+
+  /**
+   * 取回复通道，必要时补建。
+   *
+   * 配置可能在 apply 之后才被打开（设置面板、手改 Profile 配置），而
+   * setupReplyChannel 只跑一次，不补建就会一直拿到 null、静默不发确认。
+   */
+  function ensureReplyChannel() {
+    if (replyChannelRef) return replyChannelRef
+    if (!cfg.enableReply) return null
+    try {
+      setupReplyChannel()
+    } catch (err) {
+      log({ kind: 'reply-setup-error', error: String((err && err.message) || err) })
+    }
+    return replyChannelRef
   }
 
   /** 每轮完成后的「是否继续」确认。 */
   async function requestContinueConfirmation(st, session) {
-    const channel = replyChannelRef
-    if (!channel) return
+    const channel = ensureReplyChannel()
+    if (!channel) {
+      log({ kind: 'reply-confirm-skipped', reason: cfg.enableReply ? 'no-channel' : 'reply-disabled' })
+      return
+    }
     try {
       const taskId = newTaskId()
       const summary = cfg.includeSummary && st.lastText ? clip(st.lastText, cfg.maxSummaryChars) : ''
