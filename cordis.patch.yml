@@ -2,7 +2,7 @@
     - id: meow-push
       name: 'dsh-hm-meow'
       config:
-        nickname: c4c77d73
+        nickname: ''
         apiBase: https://api.chuckfang.com
         titlePrefix: DSH
         category: ''

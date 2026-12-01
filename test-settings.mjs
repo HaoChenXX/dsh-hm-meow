@@ -1,4 +1,5 @@
 // Smoke test for the meow-push settings overlay: config routes + template rendering.
+import http from 'node:http'
 import { mkdtempSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, dirname } from 'node:path'
@@ -142,6 +143,29 @@ const tplMsg = tplLines.length ? tplLines[tplLines.length - 1].msg : ''
 check('template renders status', tplMsg.includes('已完成'), tplMsg)
 check('template keeps unknown placeholder', tplMsg.includes('{nope}'), tplMsg)
 check('template drops empty lines', !/\n\s*\n/.test(tplMsg), JSON.stringify(tplMsg))
+
+// 未配置昵称时不得发出请求，且状态快照须标记 needsNickname。
+const noNickCtx = {
+  effect() {},
+  on(n, f) { handlers.set(n, f) },
+  inject() {},
+  get(n) {
+    return n === 'webServer' ? { register(r) { routes.set(r.path, r.handler); return () => {} } } : null
+  },
+  fiber: { entry: {} },
+}
+const noNickDir = mkdtempSync(join(tmpdir(), 'meow-nonick-'))
+let requestCount = 0
+const realRequest = http.request
+http.request = (...args) => { requestCount += 1; return realRequest.apply(http, args) }
+mod.apply(noNickCtx, { nickname: '', logPath: join(noNickDir, 'outbox.jsonl'), dryRun: false, notifyOnActivate: false, heartbeatMs: 0 })
+const status = await call('/meow-notify/status', '/meow-notify/status?sessionId=abc')
+check('empty nickname marks needsNickname', status && status.needsNickname === true, status && status.needsNickname)
+const onEvent3 = handlers.get('session/event')
+onEvent3({ id: 'noNick', header: { cwd: 'C:/work/x' } }, { type: 'turn/end', time: Date.now(), data: { turn: 1, reason: { kind: 'completed' } } })
+await new Promise((r) => setTimeout(r, 250))
+check('empty nickname sends no request', requestCount === 0, requestCount)
+http.request = realRequest
 
 const failed = results.filter((r) => !r.ok)
 for (const r of results) {

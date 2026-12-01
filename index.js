@@ -21,7 +21,8 @@ import { basename, dirname, join } from 'node:path'
 
 const DEFAULTS = {
   enabled: true,
-  nickname: 'c4c77d73',
+  // 必须由用户填写自己的 MeoW 昵称；留空时插件不发送任何推送。
+  nickname: '',
   apiBase: 'https://api.chuckfang.com',
   titlePrefix: 'DSH',
   notifyOnActivate: true,
@@ -179,6 +180,11 @@ function postMeow(cfg, title, msg) {
       if (settled) return
       settled = true
       resolve(result)
+    }
+    // 未配置昵称时不发请求：MeoW 只靠昵称寻址，空昵称必然失败。
+    if (!cfg.nickname) {
+      finish({ ok: false, status: 0, error: '未配置 MeoW 昵称，请在设置面板填写' })
+      return
     }
     let url
     try {
@@ -878,6 +884,8 @@ export function apply(ctx, config) {
     return {
       version: 2,
       nickname: cfg.nickname,
+      // 没有昵称就没有可用的推送目标，界面据此提示去配置。
+      needsNickname: !cfg.nickname,
       enabled: true,
       sessionId: sid || null,
       muted: sid ? isMuted(sid) : false,

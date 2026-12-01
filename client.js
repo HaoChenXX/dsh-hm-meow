@@ -37,6 +37,8 @@ window.__ModuleLoader__.load({
           tipFail: '失败：{v}',
           tipError: '上次错误：{v}',
           tipNoRoute: '未取到插件状态（Host 未运行或状态路由未注册）',
+          needsNickname: 'MeoW 未配置昵称 · 点 ⚙ 设置',
+          tipNeedsNickname: '还没填 MeoW 昵称，推送不会发出。点右侧 ⚙ 填写后保存。',
           justNow: '刚刚',
           minutesAgo: '{n} 分钟前',
           hoursAgo: '{n} 小时前',
@@ -116,6 +118,8 @@ window.__ModuleLoader__.load({
           tipFail: 'Failed: {v}',
           tipError: 'Last error: {v}',
           tipNoRoute: 'Plugin status unavailable (host not running or route unregistered)',
+          needsNickname: 'MeoW nickname not set · click ⚙',
+          tipNeedsNickname: 'No MeoW nickname yet, so no push leaves this device. Click ⚙ to set one.',
           justNow: 'just now',
           minutesAgo: '{n} min ago',
           hoursAgo: '{n} h ago',
@@ -739,7 +743,11 @@ window.__ModuleLoader__.load({
             const sentOk = Number(snap.sentOk) || 0
             const sentFail = Number(snap.sentFail) || 0
             const queued = Number(snap.queued) || 0
-            if (snap.dryRun) {
+            if (snap.needsNickname) {
+              // 没有昵称时任何"已连接/已推送"都会误导，优先提示去配置。
+              tone = 'warn'
+              text = t('needsNickname')
+            } else if (snap.dryRun) {
               tone = 'warn'
               text = t('dryRun')
             } else if (queued > 0) {
@@ -757,7 +765,8 @@ window.__ModuleLoader__.load({
                 extra = h('span', { style: { color: COLORS.bad, marginLeft: 4 } }, t('failedPart', { n: sentFail }))
               }
             }
-            if (snap.nickname) titleLines.push(t('tipNickname', { v: snap.nickname }))
+            if (snap.needsNickname) titleLines.push(t('tipNeedsNickname'))
+            else if (snap.nickname) titleLines.push(t('tipNickname', { v: snap.nickname }))
             if (snap.lastTitle) titleLines.push(t('tipLast', { v: snap.lastTitle }))
             if (snap.lastPushAt) titleLines.push(t('tipAt', { v: fmtClock(snap.lastPushAt) }))
             titleLines.push(t('tipQueued', { v: queued }))
