@@ -84,7 +84,7 @@ check('test route mounted', routes.has('/meow-notify/test'))
 
 const cfg = await call('/meow-notify/config', '/meow-notify/config')
 check('config returns values', cfg && cfg.ok === true && typeof cfg.values === 'object', cfg && cfg.values && cfg.values.nickname)
-check('config exposes groups', cfg && Array.isArray(cfg.groups) && cfg.groups.length === 4, cfg && cfg.groups && cfg.groups.length)
+check('config exposes groups', cfg && Array.isArray(cfg.groups) && cfg.groups.length === 5, cfg && cfg.groups && cfg.groups.length)
 check('config exposes template fields', cfg && cfg.templateFields && cfg.templateFields.status, cfg && Object.keys(cfg.templateFields || {}))
 check('new format fields present', cfg && cfg.values.msgType === 'text' && 'template' in cfg.values && 'category' in cfg.values, cfg && cfg.values && cfg.values.msgType)
 

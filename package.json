@@ -39,7 +39,7 @@
     "README.md"
   ],
   "scripts": {
-    "test": "node test-mute.mjs && node test-settings.mjs"
+    "test": "node test-mute.mjs && node test-settings.mjs && node test-reply.mjs"
   },
   "dsh": {
     "bundle": {

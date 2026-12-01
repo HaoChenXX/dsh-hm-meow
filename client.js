@@ -63,7 +63,18 @@ window.__ModuleLoader__.load({
           groupTarget: '推送目标',
           groupRate: '推送频率',
           groupFormat: '消息格式',
+          groupReply: '回复功能',
           groupDebug: '调试',
+          fAgentKey: 'MeoW API Key',
+          fAgentKeySet: '已配置（{v}）',
+          fAgentKeyEmpty: '未配置。留空表示不改动，输入后保存',
+          fEnableReply: '启用回复（需要 API Key）',
+          fAllowRemoteApproval: '允许手机批准权限（高风险）',
+          fAllowRemoteApprovalHint: '开启后，在 MeoW 里选「允许」即可批准权限申请。仅在工作窗口内有效，超时自动交回网页。',
+          fConfirmAfterTurn: '每轮完成后确认是否继续',
+          fReplyPollMs: '拉取间隔（毫秒）',
+          fApprovalWaitMs: '审批等待上限（毫秒）',
+          replyHint: '回复功能需要 MeoW API Key（mw_ 开头）。Key 存在凭据服务里，不写入配置文件。',
           fApiBase: '推送地址',
           fNickname: 'MeoW 昵称',
           fTitlePrefix: '标题前缀',
@@ -144,7 +155,18 @@ window.__ModuleLoader__.load({
           groupTarget: 'Delivery target',
           groupRate: 'Rate limits',
           groupFormat: 'Message format',
+          groupReply: 'Replies',
           groupDebug: 'Debug',
+          fAgentKey: 'MeoW API key',
+          fAgentKeySet: 'Configured ({v})',
+          fAgentKeyEmpty: 'Not configured. Leave blank to keep the current key.',
+          fEnableReply: 'Enable replies (needs API key)',
+          fAllowRemoteApproval: 'Allow approving permissions from the phone (risky)',
+          fAllowRemoteApprovalHint: 'Lets a MeoW "Allow" reply grant an approval. Only inside the wait window; otherwise the decision returns to the page.',
+          fConfirmAfterTurn: 'Ask whether to continue after each turn',
+          fReplyPollMs: 'Poll interval (ms)',
+          fApprovalWaitMs: 'Approval wait limit (ms)',
+          replyHint: 'Replies need a MeoW API key (starts with mw_). The key is kept in the credential store, never in config.',
           fApiBase: 'API base',
           fNickname: 'MeoW nickname',
           fTitlePrefix: 'Title prefix',
@@ -656,7 +678,46 @@ window.__ModuleLoader__.load({
                 ),
               ),
 
-              // 4. 调试
+              // 4. 回复功能
+              h(
+                'div',
+                { style: S.group },
+                h('div', { style: S.groupTitle }, t('groupReply')),
+                switchRow('enableReply', t('fEnableReply')),
+                values.enableReply
+                  ? h(
+                      'div',
+                      null,
+                      h(
+                        Field,
+                        {
+                          label: t('fAgentKey'),
+                          hint: data.agentKey && data.agentKey.configured
+                            ? t('fAgentKeySet', { v: data.agentKey.source })
+                            : t('fAgentKeyEmpty'),
+                        },
+                        h('input', {
+                          type: 'password',
+                          style: S.field,
+                          placeholder: 'mw_...',
+                          value: draft.agentApiKey ?? '',
+                          autoComplete: 'off',
+                          onChange: (e) => setDraft((prev) => ({ ...prev, agentApiKey: e.target.value })),
+                        }),
+                      ),
+                      switchRow('confirmAfterTurn', t('fConfirmAfterTurn')),
+                      switchRow('allowRemoteApproval', t('fAllowRemoteApproval')),
+                      h('div', { style: S.hint }, t('fAllowRemoteApprovalHint')),
+                      numberInput('replyPollMs', `${t('fReplyPollMs')}（≥50000）`),
+                      values.allowRemoteApproval
+                        ? numberInput('approvalWaitMs', `${t('fApprovalWaitMs')}（毫秒）`)
+                        : null,
+                      h('div', { style: { ...S.hint, marginTop: 6 } }, t('replyHint')),
+                    )
+                  : null,
+              ),
+
+              // 5. 调试
               h(
                 'div',
                 { style: { ...S.group, borderBottom: 'none' } },

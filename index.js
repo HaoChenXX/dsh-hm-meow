@@ -18,6 +18,13 @@ import { appendFile, mkdir } from 'node:fs/promises'
 import { readFileSync, mkdirSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { basename, dirname, join } from 'node:path'
+import { createReplyChannel, isValidApiKey, newTaskId, REPLY_KIND } from './reply.js'
+
+/** 凭据记录键：MeoW Agent API Key 存在 credentials 里，不进配置。 */
+const CREDENTIAL_KEY = 'meow-agent'
+
+/** 当前启用的回复通道，供状态路由与设置界面读取。 */
+let replyChannelRef = null
 
 const DEFAULTS = {
   enabled: true,
@@ -53,6 +60,17 @@ const DEFAULTS = {
   category: '',
   /** 消息模板：每行一个 "标签：值" 的默认渲染由 lines 生成；模板为空则用内置格式。 */
   template: '',
+  // ---- 回复通道（可回复通知）----
+  /** 回复功能总开关；关闭时走原有单向推送。 */
+  enableReply: false,
+  /** 单独、更严格的开关：允许在手机上批准权限请求。默认关闭。 */
+  allowRemoteApproval: false,
+  /** 审批等待上限；超时即交出决定权给网页流程。 */
+  approvalWaitMs: 120000,
+  /** 拉取间隔，不低于 MeoW 的 50 秒下限。 */
+  replyPollMs: 50000,
+  /** 每轮完成后单独推送「是否继续工作」的确认。 */
+  confirmAfterTurn: true,
 }
 
 const STATUS_LABEL = {
@@ -126,6 +144,11 @@ function normalizeConfig(raw) {
       return Array.from(raw).slice(0, 10).join('')
     })(),
     template: typeof src.template === 'string' ? src.template.slice(0, 4000) : '',
+    enableReply: bool(src.enableReply, DEFAULTS.enableReply),
+    allowRemoteApproval: bool(src.allowRemoteApproval, DEFAULTS.allowRemoteApproval),
+    approvalWaitMs: Math.round(num(src.approvalWaitMs, DEFAULTS.approvalWaitMs, 15000, 600000)),
+    replyPollMs: Math.round(num(src.replyPollMs, DEFAULTS.replyPollMs, 50000, 600000)),
+    confirmAfterTurn: bool(src.confirmAfterTurn, DEFAULTS.confirmAfterTurn),
   }
   cfg.logPath = str(src.logPath, join(homedir(), '.dsh', 'meow-notify', 'outbox.jsonl'))
   return cfg
@@ -787,6 +810,10 @@ export function apply(ctx, config) {
         case 'tool/call': {
           st.toolCalls += 1
           if (data && typeof data.name === 'string') st.lastTool = data.name
+          // ask_user_question 出现时，把问题同步推到手机，允许手机上选择。
+          if (cfg.enableReply && data && data.name === 'ask_user_question') {
+            void requestQuestionReply(st, session, data)
+          }
           return
         }
         case 'tool/result': {
@@ -817,6 +844,10 @@ export function apply(ctx, config) {
         case 'turn/end': {
           handleTurnEnd(st, session, data)
           const reason = data && data.reason && typeof data.reason === 'object' ? data.reason : {}
+          // 回复功能开启时，每轮完成另发一条「是否继续」的可回复确认。
+          if (cfg.enableReply && cfg.confirmAfterTurn && reason.kind === 'completed') {
+            void requestContinueConfirmation(st, session)
+          }
           if (reason.kind !== 'error') st.lastText = ''
           st.turnStartedAt = 0
           st.lastTodoKey = ''
@@ -886,6 +917,14 @@ export function apply(ctx, config) {
       nickname: cfg.nickname,
       // 没有昵称就没有可用的推送目标，界面据此提示去配置。
       needsNickname: !cfg.nickname,
+      // 回复通道状态：是否开启、有多少任务在等回复、能否远程批准。
+      reply: cfg.enableReply
+        ? {
+            enabled: true,
+            allowRemoteApproval: cfg.allowRemoteApproval,
+            tasks: replyChannelRef ? replyChannelRef.snapshot() : [],
+          }
+        : null,
       enabled: true,
       sessionId: sid || null,
       muted: sid ? isMuted(sid) : false,
@@ -1030,6 +1069,18 @@ export function apply(ctx, config) {
         ],
       },
       {
+        id: 'reply',
+        keys: [
+          'enableReply',
+          'allowRemoteApproval',
+          'confirmAfterTurn',
+          'replyPollMs',
+          'approvalWaitMs',
+        ],
+        numbers: ['replyPollMs', 'approvalWaitMs'],
+        booleans: ['enableReply', 'allowRemoteApproval', 'confirmAfterTurn'],
+      },
+      {
         id: 'debug',
         keys: ['dryRun', 'notifyOnActivate'],
         numbers: [],
@@ -1054,6 +1105,11 @@ export function apply(ctx, config) {
         skipSubagents: cfg.skipSubagents,
         includeSummary: cfg.includeSummary,
         showCwd: cfg.showCwd,
+        enableReply: cfg.enableReply,
+        allowRemoteApproval: cfg.allowRemoteApproval,
+        confirmAfterTurn: cfg.confirmAfterTurn,
+        replyPollMs: cfg.replyPollMs,
+        approvalWaitMs: cfg.approvalWaitMs,
         maxSummaryChars: cfg.maxSummaryChars,
         maxMessageChars: cfg.maxMessageChars,
         minIntervalMs: cfg.minIntervalMs,
@@ -1100,6 +1156,50 @@ export function apply(ctx, config) {
       } catch (err) {
         return { ok: false, error: String((err && err.message) || err) }
       }
+    }
+
+    /**
+     * 保存 MeoW Agent API Key。
+     *
+     * Key 只进凭据服务，永远不写进 profile 配置、日志或状态快照。
+     * 传空字符串表示删除。
+     */
+    const saveAgentKey = async (raw) => {
+      const value = String(raw || '').trim()
+      const store = typeof ctx.get === 'function' ? ctx.get('credentials') : null
+      if (!store || typeof store.modifyRecord !== 'function') {
+        return { ok: false, error: '当前 profile 没有凭据服务，请用 MEOW_AGENT_API_KEY 环境变量' }
+      }
+      if (value && !isValidApiKey(value)) {
+        return { ok: false, error: 'API Key 格式不对，应为 mw_ 开头、总长 25 位' }
+      }
+      try {
+        if (!value) {
+          if (typeof store.deleteRecord === 'function') await store.deleteRecord(CREDENTIAL_KEY)
+          else await store.modifyRecord(CREDENTIAL_KEY, async () => undefined)
+          return { ok: true, set: false }
+        }
+        await store.modifyRecord(CREDENTIAL_KEY, async () => ({ kind: 'grant', payload: { key: value } }))
+        return { ok: true, set: true }
+      } catch (err) {
+        return { ok: false, error: String((err && err.message) || err) }
+      }
+    }
+
+    /** 报告 Key 是否已配置，绝不返回值本身。 */
+    const describeAgentKey = async () => {
+      const envKey = typeof process.env.MEOW_AGENT_API_KEY === 'string' ? process.env.MEOW_AGENT_API_KEY.trim() : ''
+      if (isValidApiKey(envKey)) return { configured: true, source: 'env' }
+      const store = typeof ctx.get === 'function' ? ctx.get('credentials') : null
+      if (store && typeof store.describeRecord === 'function') {
+        try {
+          const info = await store.describeRecord(CREDENTIAL_KEY)
+          if (info && info.configured) return { configured: true, source: 'store' }
+        } catch {
+          /* ignore */
+        }
+      }
+      return { configured: false, source: '' }
     }
 
     try {
@@ -1170,10 +1270,26 @@ export function apply(ctx, config) {
                 return
               }
               const outcome = await saveConfig(patch)
+              // API Key 单独处理：写凭据服务，不写配置，也不回显。
+              if (patch && typeof patch.agentApiKey === 'string') {
+                const saved = await saveAgentKey(patch.agentApiKey)
+                if (!saved.ok) {
+                  sendJson(res, 400, { ...outcome, keyError: saved.error, config: configPayload().values })
+                  return
+                }
+                outcome.keySaved = saved.set
+              }
               sendJson(res, outcome.ok ? 200 : 400, { ...outcome, config: configPayload().values })
               return
             }
-            sendJson(res, 200, { ok: true, ...configPayload(), defaults: DEFAULTS, templateFields: TEMPLATE_HELP })
+            sendJson(res, 200, {
+              ok: true,
+              ...configPayload(),
+              defaults: DEFAULTS,
+              templateFields: TEMPLATE_HELP,
+              agentKey: await describeAgentKey(),
+            })
+
           } catch (err) {
             try {
               sendJson(res, 500, { ok: false, error: String((err && err.message) || err) })
@@ -1315,4 +1431,254 @@ export function apply(ctx, config) {
 
   ctx.on('session/event', onSessionEvent)
   notifyActivated()
+  setupReplyChannel()
+
+  /* ------------------------------------------------------------------ */
+  /* 回复通道：可回复通知 + 拉取回复 + 回注原会话                          */
+  /* ------------------------------------------------------------------ */
+
+  function setupReplyChannel() {
+    if (!cfg.enableReply) return
+
+    const channel = createReplyChannel({
+      log,
+      // 凭据优先取 credentials 记录，缺失时由 reply.js 回退到环境变量。
+      readCredential: async () => {
+        const store = typeof ctx.get === 'function' ? ctx.get('credentials') : null
+        if (!store || typeof store.resolveRecord !== 'function') return null
+        try {
+          const record = await store.resolveRecord(CREDENTIAL_KEY)
+          if (record && typeof record === 'object' && record.payload) return record.payload
+          if (record && typeof record === 'object' && typeof record.key === 'string') return record
+        } catch {
+          /* 记录不存在或不可读 */
+        }
+        return null
+      },
+      // 会话仍打开时返回 live agent，否则 null（回复直接放弃）。
+      resolveAgent: async (sessionId) => {
+        if (!sessionId) return null
+        try {
+          const agents = typeof ctx.get === 'function' ? ctx.get('agents') : null
+          if (agents && typeof agents.get === 'function') {
+            const agent = agents.get(sessionId)
+            if (agent && typeof agent.inject === 'function') return agent
+          }
+        } catch {
+          /* ignore */
+        }
+        return null
+      },
+      onReply: async ({ task, message, agent }) => {
+        await applyReply(task, message, agent)
+      },
+    })
+
+    channel.configure({
+      enabled: true,
+      pollMs: cfg.replyPollMs,
+      timeoutMs: cfg.timeoutMs,
+      titlePrefix: cfg.titlePrefix,
+      category: cfg.category || 'Agent通知',
+    })
+
+    replyChannelRef = channel
+
+    ctx.effect(
+      () => () => {
+        try {
+          channel.dispose()
+        } catch {
+          /* ignore */
+        }
+        if (replyChannelRef === channel) replyChannelRef = null
+      },
+      'meow-notify reply channel',
+    )
+
+    // 权限审批：waterfall 监听，只在明确开启且收到「允许」时才认领决定。
+    if (cfg.allowRemoteApproval) {
+      ctx.on('approval/request', (req, next) => handleApprovalRequest(channel, req, next))
+    }
+  }
+
+  /** 每轮完成后的「是否继续」确认。 */
+  async function requestContinueConfirmation(st, session) {
+    const channel = replyChannelRef
+    if (!channel) return
+    try {
+      const taskId = newTaskId()
+      const summary = cfg.includeSummary && st.lastText ? clip(st.lastText, cfg.maxSummaryChars) : ''
+      const message = [`会话：${titleOf(st, session)}`, '本轮已完成。要继续安排新任务吗？', summary ? `摘要：${summary}` : '']
+        .filter(Boolean)
+        .join('\n')
+      await channel.notify({
+        taskId,
+        title: `${cfg.titlePrefix} 已完成 · ${titleOf(st, session)}`,
+        message,
+        options: [
+          { id: 'continue', label: '继续安排新任务' },
+          { id: 'stop', label: '到此为止' },
+        ],
+        sessionId: st.id,
+        kind: REPLY_KIND.TURN_END,
+      })
+    } catch (err) {
+      log({ kind: 'reply-confirm-error', error: String((err && err.message) || err) })
+    }
+  }
+
+  /** ask_user_question 出现时，把问题做成可回复通知。 */
+  async function requestQuestionReply(st, session, data) {
+    const channel = replyChannelRef
+    if (!channel) return
+    try {
+      const args = data && typeof data.arguments === 'object' && data.arguments ? data.arguments : {}
+      const items = Array.isArray(args.questions) ? args.questions : []
+      if (!items.length) return
+      const first = items[0] || {}
+      const options = Array.isArray(first.options) ? first.options.slice(0, 8) : []
+      if (!options.length) return
+      const taskId = newTaskId()
+      const choices = options.map((opt, index) => ({
+        id: String.fromCharCode(97 + index),
+        label: clip(typeof opt.label === 'string' ? opt.label : `选项 ${index + 1}`, 80),
+      }))
+      const body = [
+        `会话：${titleOf(st, session)}`,
+        typeof first.question === 'string' ? clip(first.question, 300) : 'Agent 需要你做一个选择。',
+        typeof first.detail === 'string' && first.detail ? clip(first.detail, 300) : '',
+      ]
+        .filter(Boolean)
+        .join('\n')
+      await channel.notify({
+        taskId,
+        title: `${cfg.titlePrefix} 需要选择 · ${titleOf(st, session)}`,
+        message: body,
+        options: choices,
+        sessionId: st.id,
+        kind: REPLY_KIND.QUESTION,
+        questionId: typeof first.id === 'string' ? first.id : undefined,
+      })
+    } catch (err) {
+      log({ kind: 'reply-question-error', error: String((err && err.message) || err) })
+    }
+  }
+
+  /** 把一条回复投递进原会话。 */
+  async function applyReply(task, message, agent) {
+    const text = typeof message.text === 'string' ? message.text : ''
+    const lines = [`收到 MeoW 回复（${task.kind}）`]
+    if (Array.isArray(message.selectedOptionIds) && message.selectedOptionIds.length) {
+      const labels = message.selectedOptionIds.map((id) => {
+        const hit = (task.options || []).find((o) => o.id === id)
+        return hit ? `${hit.id}: ${hit.label}` : id
+      })
+      lines.push(`选择：${labels.join('、')}`)
+    }
+    if (text && !message.questionId) lines.push(text)
+    else if (typeof message.text === 'string' && message.questionId) lines.push(`补充：${message.text}`)
+
+    // 需要选择的问题：优先用 userQuestions 作答；仅 continued 状态可作答。
+    if (task.kind === REPLY_KIND.QUESTION && task.questionId) {
+      const answered = tryAnswerQuestion(agent, task, message)
+      if (answered) {
+        lines.push('已在 DSH 中作答。')
+      } else {
+        lines.push('该问题仍在网页等待，请回到 DSH 界面完成选择。')
+      }
+    }
+
+    try {
+      agent.inject({
+        role: 'user',
+        content: `[MeoW] ${lines.join('\n')}`,
+      })
+    } catch (err) {
+      log({ kind: 'reply-inject-error', error: String((err && err.message) || err) })
+    }
+  }
+
+  /**
+   * 尝试为 continued 状态的问题作答。
+   *
+   * `userQuestions.answer()` 只接受继续态的问题；问题的原始 callId 需要与
+   * 我们记录的 questionId 对应，因此这里按 pending 列表查找匹配项。
+   */
+  function tryAnswerQuestion(agent, task, message) {
+    try {
+      const questions = typeof ctx.get === 'function' ? ctx.get('userQuestions') : null
+      if (!questions || typeof questions.answer !== 'function') return false
+      const projection = questions.pendingQuestions?.(agent)
+      if (!Array.isArray(projection) || !projection.length) return false
+      const target = projection.find((q) => q.state === 'continued')
+      if (!target) return false
+      const answers = target.questions.map((q) => ({
+        id: q.id,
+        selected:
+          Array.isArray(message.selectedOptionIds) && message.selectedOptionIds.length
+            ? message.selectedOptionIds.map((id) => {
+                const hit = (task.options || []).find((o) => o.id === id)
+                return hit ? hit.label : id
+              })
+            : [],
+        custom: typeof message.text === 'string' ? message.text : '',
+      }))
+      return questions.answer(agent, target.callId, { answers }) === true
+    } catch (err) {
+      log({ kind: 'reply-answer-error', error: String((err && err.message) || err) })
+      return false
+    }
+  }
+
+  /**
+   * 权限审批请求。
+   *
+   * 关键安全语义：不返回 outcome 就调用 next()，把决定权交回网页流程。
+   * 只有在 allowRemoteApproval 开启、且等待窗口内收到明确的「允许」回复时，
+   * 才返回 allowed-once；超时或收到拒绝则一律交出决定权。
+   */
+  async function handleApprovalRequest(channel, req, next) {
+    if (!cfg.enabled || !cfg.allowRemoteApproval) return next()
+    let approved = false
+    try {
+      const taskId = newTaskId()
+      const toolName = req && typeof req.toolName === 'string' ? req.toolName : '未知工具'
+      const reason = req && typeof req.reason === 'string' ? req.reason : ''
+      const display = req && req.displayReason && typeof req.displayReason === 'object' ? req.displayReason : null
+      const detail = display ? display.zh || display.en || reason : reason
+      const res = await channel.notify({
+        taskId,
+        title: `${cfg.titlePrefix} 需要授权 · ${toolName}`,
+        message: [detail || '有操作需要你的授权。', `工具：${toolName}`].join('\n'),
+        options: [
+          { id: 'allow', label: '允许' },
+          { id: 'deny', label: '拒绝' },
+        ],
+        sessionId: '',
+        kind: REPLY_KIND.APPROVAL,
+      })
+      if (res.result !== 'reply_enabled') {
+        channel.close(taskId)
+        return next()
+      }
+      // 在等待窗口内轮询这一条任务，别的触发点走常规节拍器。
+      const deadline = Date.now() + cfg.approvalWaitMs
+      while (Date.now() < deadline) {
+        await sleep(Math.min(2000, Math.max(250, deadline - Date.now())))
+        const pulled = await channel.pull(taskId)
+        if (pulled.result === 'message') {
+          const picked = Array.isArray(pulled.selectedOptionIds) ? pulled.selectedOptionIds : []
+          approved = picked.includes('allow')
+          await channel.close(taskId)
+          break
+        }
+        if (pulled.result === 'closed' || pulled.result === 'unauthorized' || pulled.result === 'forbidden') break
+      }
+    } catch (err) {
+      log({ kind: 'reply-approval-error', error: String((err && err.message) || err) })
+      approved = false
+    }
+    return approved ? 'allowed-once' : next()
+  }
 }

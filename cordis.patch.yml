@@ -30,3 +30,8 @@
         msgType: text
         htmlHeight: 200
         template: ''
+        enableReply: false
+        allowRemoteApproval: false
+        approvalWaitMs: 120000
+        replyPollMs: 50000
+        confirmAfterTurn: true
