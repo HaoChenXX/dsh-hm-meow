@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "MeoW Phone Push",
+    "description": "Pushes task completion and key progress to your phone through MeoW on HarmonyOS."
+  }
+}

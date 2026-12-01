@@ -1,0 +1,32 @@
+- insert:
+    - id: meow-push
+      name: 'dsh-hm-meow'
+      config:
+        nickname: c4c77d73
+        apiBase: https://api.chuckfang.com
+        titlePrefix: DSH
+        category: ''
+        enabled: true
+        notifyOnActivate: true
+        notifyTurnEnd: true
+        notifyTodoProgress: true
+        notifyGoal: true
+        notifyDeliverables: true
+        notifyTeamTasks: false
+        skipSubagents: true
+        includeSummary: true
+        showCwd: true
+        maxSummaryChars: 280
+        maxMessageChars: 900
+        minIntervalMs: 3000
+        maxPerMinute: 15
+        maxPerHour: 60
+        maxPerDay: 1000
+        todoCooldownMs: 60000
+        heartbeatMs: 180000
+        queueLimit: 32
+        timeoutMs: 10000
+        dryRun: false
+        msgType: text
+        htmlHeight: 200
+        template: ''
